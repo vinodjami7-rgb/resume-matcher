@@ -1,58 +1,113 @@
-"""Resume Analyzer / Job Match App
+"""Resume Analyzer / Job Match App  (Day 4 version)
 Run with:  streamlit run app.py
 """
 import re
 from io import BytesIO
 
+import pandas as pd
+import plotly.graph_objects as go
 import streamlit as st
 from nltk.stem import PorterStemmer
 from sklearn.feature_extraction.text import TfidfVectorizer, ENGLISH_STOP_WORDS
 from sklearn.metrics.pairwise import cosine_similarity
 
-# ---------------------------------------------------------------- config
-# Curated skill vocabulary. Extend this list for your target roles.
+# ---------------------------------------------------------------- settings
+MAX_MB = 5          # largest file we accept
+MIN_WORDS = 30      # shortest text we accept
+
+# ---------------------------------------------------------------- skills
+# Each skill must appear in ONE category only.
+# To target a new role, add skills here (lowercase).
 SKILLS = {
-    "Languages": ["python", "java", "javascript", "typescript", "c++", "c#", "go", "rust",
-                  "sql", "r", "scala", "bash", "html", "css"],
-    "Data / ML": ["machine learning", "deep learning", "nlp", "natural language processing",
-                  "computer vision", "pandas", "numpy", "scikit-learn", "tensorflow", "pytorch",
-                  "keras", "spacy", "nltk", "tf-idf", "statistics", "data analysis",
-                  "data visualization", "feature engineering", "llm", "transformers",
-                  "xgboost", "a/b testing", "etl", "data engineering"],
-    "Web / Backend": ["react", "node.js", "django", "flask", "fastapi", "streamlit",
-                      "rest api", "graphql", "microservices", "spring boot"],
-    "Cloud / DevOps": ["aws", "azure", "gcp", "docker", "kubernetes", "ci/cd", "terraform",
-                       "jenkins", "git", "github", "linux", "airflow", "spark", "hadoop",
-                       "kafka"],
-    "Databases": ["postgresql", "mysql", "mongodb", "redis", "elasticsearch", "snowflake",
-                  "bigquery"],
-    "Tools / Soft": ["tableau", "power bi", "excel", "jira", "agile", "scrum",
-                     "communication", "leadership", "teamwork", "problem solving",
-                     "project management"],
+    "Languages": [
+        "python", "java", "javascript", "typescript", "c++", "c#", "go", "r", "rust",
+        "scala", "kotlin", "swift", "php", "ruby", "bash", "sql", "matlab"],
+    "Data & ML": [
+        "machine learning", "deep learning", "nlp", "computer vision", "pandas", "numpy",
+        "scikit-learn", "tensorflow", "pytorch", "keras", "spacy", "nltk", "tf-idf",
+        "statistics", "data analysis", "data visualization", "feature engineering",
+        "xgboost", "a/b testing", "etl", "data engineering", "data modeling",
+        "time series", "matplotlib", "spark", "hadoop", "airflow", "kafka"],
+    "GenAI": [
+        "llm", "transformers", "generative ai", "prompt engineering", "langchain",
+        "hugging face", "rag", "openai", "vector database"],
+    "Frontend": [
+        "html", "css", "react", "angular", "vue", "next.js", "tailwind", "redux",
+        "bootstrap"],
+    "Backend": [
+        "node.js", "express.js", "django", "flask", "fastapi", "spring boot", "rest api",
+        "graphql", "microservices", "streamlit"],
+    "Cloud & DevOps": [
+        "aws", "azure", "gcp", "docker", "kubernetes", "ci/cd", "terraform", "jenkins",
+        "git", "github", "gitlab", "github actions", "linux", "ansible"],
+    "Databases": [
+        "postgresql", "mysql", "mongodb", "redis", "elasticsearch", "snowflake",
+        "bigquery", "sqlite", "oracle", "dynamodb", "nosql"],
+    "BI & Analytics": [
+        "tableau", "power bi", "excel", "looker", "google analytics", "spss"],
+    "Testing": [
+        "pytest", "unit testing", "selenium", "junit", "jest", "test automation", "tdd"],
+    "Soft Skills & Process": [
+        "communication", "leadership", "teamwork", "problem solving", "project management",
+        "stakeholder management", "collaboration", "agile", "scrum", "jira"],
 }
 ALL_SKILLS = sorted({s for group in SKILLS.values() for s in group}, key=len, reverse=True)
 SKILL_TO_GROUP = {s: g for g, items in SKILLS.items() for s in items}
 
-# Aliases so "ML" in a resume counts as "machine learning", etc.
+# Other ways people write a skill -> the name used in SKILLS above.
 ALIASES = {
     "ml": "machine learning", "dl": "deep learning",
     "natural language processing": "nlp", "scikit learn": "scikit-learn",
     "sklearn": "scikit-learn", "nodejs": "node.js", "node js": "node.js",
     "postgres": "postgresql", "k8s": "kubernetes", "js": "javascript",
-    "ts": "typescript", "cicd": "ci/cd", "restful": "rest api", "rest apis": "rest api",
+    "ts": "typescript", "cicd": "ci/cd", "ci cd": "ci/cd", "ci-cd": "ci/cd",
+    "continuous integration": "ci/cd",
+    "restful": "rest api", "rest apis": "rest api", "restful api": "rest api",
     "large language model": "llm", "large language models": "llm",
+    "genai": "generative ai", "gen ai": "generative ai",
+    "retrieval augmented generation": "rag", "retrieval-augmented generation": "rag",
+    "huggingface": "hugging face", "reactjs": "react", "react.js": "react",
+    "vue.js": "vue", "vuejs": "vue", "nextjs": "next.js", "expressjs": "express.js",
+    "amazon web services": "aws", "google cloud platform": "gcp", "google cloud": "gcp",
+    "powerbi": "power bi", "microsoft excel": "excel", "ms excel": "excel",
+    "mongo": "mongodb", "pyspark": "spark", "apache spark": "spark",
+    "data analytics": "data analysis", "unit tests": "unit testing",
+    "test-driven development": "tdd", "scikitlearn": "scikit-learn",
+}
+
+# Words that are also everyday English need stricter rules.
+CASE_SENSITIVE = {
+    "r": r"(?<![\w.&])R(?![\w.&+#])",     # the language R, but not "R&D"
+    "go": r"(?<![\w.&])Go(?![\w.&+#])",   # the language Go, not "go the extra mile"
+}
+EXTRA_AFTER = {
+    "excel": r"(?!\s+(?:in|at|as|under)\b)",  # skip "excel in", "excel at"
 }
 
 stemmer = PorterStemmer()
 
+# Words that are also everyday English. Handle them with stricter rules.
+CASE_SENSITIVE = {
+    "r": r"(?<![\w.&])R(?![\w.&+#])",     # the language R, but not "R&D"
+    "go": r"(?<![\w.&])Go(?![\w.&+#])",   # the language Go, but not "go the extra mile"
+}
+EXTRA_AFTER = {
+    "excel": r"(?!\s+(?:in|at|as|under)\b)",  # skip "excel in", "excel at"
+}
 
 # ---------------------------------------------------------------- file parsing
 def extract_text(uploaded) -> str:
+    """Return the text of an uploaded PDF/DOCX/TXT. Raises ValueError with a
+    friendly message when the file can't be used."""
     name = uploaded.name.lower()
-    data = uploaded.read()
+    data = uploaded.getvalue()
+    if len(data) > MAX_MB * 1024 * 1024:
+        raise ValueError(f"The file is larger than {MAX_MB} MB.")
     if name.endswith(".pdf"):
         from pypdf import PdfReader
         reader = PdfReader(BytesIO(data))
+        if reader.is_encrypted:
+            raise ValueError("This PDF is password-protected.")
         return "\n".join((p.extract_text() or "") for p in reader.pages)
     if name.endswith(".docx"):
         from docx import Document
@@ -94,16 +149,24 @@ def tokenize(text: str):
 def normalise_aliases(text: str) -> str:
     text = clean(text)
     for alias, canon in sorted(ALIASES.items(), key=lambda kv: -len(kv[0])):
-        text = re.sub(rf"(?<![\w+#]){re.escape(alias)}(?![\w+#])", canon, text)
+        # (?<![\w+#.]) also blocks a dot before the alias, so "js" inside
+        # "node.js" is NOT rewritten to "javascript".
+        text = re.sub(rf"(?<![\w+#.]){re.escape(alias)}(?![\w+#])", canon, text)
     return text
 
 
 def find_skills(text: str) -> set:
-    text = normalise_aliases(text)
+    norm = normalise_aliases(text)
     found = set()
     for skill in ALL_SKILLS:
-        if re.search(rf"(?<![\w+#]){re.escape(skill)}(?![\w+#])", text):
-            found.add(skill)
+        if skill in CASE_SENSITIVE:
+            # Search the ORIGINAL text, because capitalization matters here
+            if re.search(CASE_SENSITIVE[skill], text):
+                found.add(skill)
+        else:
+            pattern = rf"(?<![\w+#]){re.escape(skill)}(?![\w+#]){EXTRA_AFTER.get(skill, '')}"
+            if re.search(pattern, norm):
+                found.add(skill)
     return found
 
 
@@ -144,25 +207,68 @@ def analyse(resume: str, jd: str):
     }
 
 
+# ---------------------------------------------------------------- charts
+def category_coverage(matched: set, missing: set) -> dict:
+    """% of the JD's skills you cover, per category (only categories the JD uses)."""
+    result = {}
+    for group, items in SKILLS.items():
+        needed = [s for s in items if s in matched or s in missing]
+        if needed:
+            hits = sum(1 for s in needed if s in matched)
+            result[group] = round(100 * hits / len(needed))
+    return result
+
+
+def radar_chart(coverage: dict):
+    cats, vals = list(coverage.keys()), list(coverage.values())
+    fig = go.Figure(go.Scatterpolar(
+        r=vals + vals[:1], theta=cats + cats[:1], fill="toself", name="Coverage"))
+    fig.update_layout(
+        polar=dict(radialaxis=dict(range=[0, 100], visible=True, ticksuffix="%")),
+        showlegend=False, height=400, margin=dict(l=60, r=60, t=30, b=30))
+    return fig
+
+
 # ---------------------------------------------------------------- UI
-st.set_page_config(page_title="Resume Matcher", page_icon="📄", layout="wide")
-st.title("📄 Resume ↔ Job Match Analyzer")
-st.caption("TF-IDF + cosine similarity + skill extraction. Upload a resume, paste a job description.")
+def main():
+    st.set_page_config(page_title="Resume Matcher", page_icon="📄", layout="wide")
+    st.title("📄 Resume ↔ Job Match Analyzer")
+    st.caption("TF-IDF + cosine similarity + skill extraction. "
+               "Upload a resume, paste a job description.")
 
-left, right = st.columns(2)
-with left:
-    st.subheader("Resume")
-    up = st.file_uploader("Upload PDF, DOCX or TXT", type=["pdf", "docx", "txt"])
-    resume_text = extract_text(up) if up else ""
-    resume_text = st.text_area("…or paste resume text", value=resume_text, height=280)
-with right:
-    st.subheader("Job description")
-    jd_text = st.text_area("Paste the job description", height=370)
+    left, right = st.columns(2)
+    with left:
+        st.subheader("Resume")
+        up = st.file_uploader("Upload PDF, DOCX or TXT", type=["pdf", "docx", "txt"])
+        resume_text = ""
+        if up:
+            try:
+                resume_text = extract_text(up)
+                if up and not resume_text.strip():
+                    st.error("No text could be read from this file. It may be a scanned image. "
+                 "Upload a text-based PDF, or paste the text below.")
+                if not resume_text.strip():
+                    st.error("No text could be read from this file. It may be a scanned "
+                             "image. Upload a text-based PDF, or paste the text below.")
+            except Exception as err:
+                st.error(f"Could not read this file: {err}")
+        resume_text = st.text_area("…or paste resume text", value=resume_text, height=280)
+    with right:
+        st.subheader("Job description")
+        jd_text = st.text_area("Paste the job description", height=370)
 
-if st.button("Analyze match", type="primary", use_container_width=True):
-    if len(resume_text.split()) < 30 or len(jd_text.split()) < 30:
-        st.warning("Please provide a longer resume and job description (30+ words each).")
-        st.stop()
+    if not st.button("Analyze match", type="primary", use_container_width=True):
+        return
+
+    n_resume, n_jd = len(resume_text.split()), len(jd_text.split())
+    if n_resume < MIN_WORDS:
+        st.warning(f"The resume is too short ({n_resume} words). "
+                   f"Please provide at least {MIN_WORDS}.")
+        return
+    if n_jd < MIN_WORDS:
+        st.warning(f"The job description is too short ({n_jd} words). "
+                   f"Please provide at least {MIN_WORDS}.")
+        return
 
     res = analyse(resume_text, jd_text)
     st.divider()
@@ -170,11 +276,14 @@ if st.button("Analyze match", type="primary", use_container_width=True):
     c1, c2, c3 = st.columns(3)
     c1.metric("Overall match", f"{res['score']}%")
     c2.metric("Skill coverage",
-              f"{res['coverage']*100:.0f}%" if res["coverage"] is not None else "n/a")
+              f"{res['coverage'] * 100:.0f}%" if res["coverage"] is not None else "n/a")
     c3.metric("Text similarity (cosine)", f"{res['similarity']:.2f}")
     st.progress(res["score"] / 100)
 
-    if res["score"] >= 75:
+    if res["coverage"] is None:
+        st.info("No known skills were found in the job description, so this score "
+                "uses text similarity only. Add skills for this role to SKILLS in app.py.")
+    elif res["score"] >= 75:
         st.success("Strong match. Tailor a few bullets and apply.")
     elif res["score"] >= 50:
         st.info("Decent match. Closing the skill gaps below would help noticeably.")
@@ -184,16 +293,24 @@ if st.button("Analyze match", type="primary", use_container_width=True):
     a, b = st.columns(2)
     with a:
         st.subheader("✅ Matched skills")
-        for s in res["matched"] or []:
+        for s in res["matched"]:
             st.markdown(f"- **{s}** · _{SKILL_TO_GROUP[s]}_")
         if not res["matched"]:
             st.write("None detected.")
     with b:
         st.subheader("❌ Missing skills")
-        for s in res["missing"] or []:
+        for s in res["missing"]:
             st.markdown(f"- **{s}** · _{SKILL_TO_GROUP[s]}_")
         if not res["missing"]:
             st.write("Nothing missing. Nice.")
+
+    cov = category_coverage(set(res["matched"]), set(res["missing"]))
+    if len(cov) >= 3:
+        st.subheader("📊 Coverage by skill category")
+        st.plotly_chart(radar_chart(cov), use_container_width=True)
+    elif cov:
+        st.subheader("📊 Coverage by skill category (%)")
+        st.bar_chart(pd.Series(cov))
 
     if res["gap_terms"]:
         st.subheader("🔍 Other important JD terms not in your resume")
@@ -203,3 +320,7 @@ if st.button("Analyze match", type="primary", use_container_width=True):
     if res["extra"]:
         with st.expander("Skills on your resume the JD didn't ask for"):
             st.write(", ".join(res["extra"]))
+
+
+if __name__ == "__main__":
+    main()
