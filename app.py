@@ -11,6 +11,13 @@ from nltk.stem import PorterStemmer
 from sklearn.feature_extraction.text import TfidfVectorizer, ENGLISH_STOP_WORDS
 from sklearn.metrics.pairwise import cosine_similarity
 
+# Semantic matching is optional: the app still works without sentence-transformers.
+try:
+    import semantic
+    SEMANTIC_OK = semantic.is_available()
+except Exception:
+    semantic, SEMANTIC_OK = None, False
+
 # ---------------------------------------------------------------- settings
 MAX_MB = 5          # largest file we accept
 MIN_WORDS = 30      # shortest text we accept
@@ -86,14 +93,6 @@ EXTRA_AFTER = {
 
 stemmer = PorterStemmer()
 
-# Words that are also everyday English. Handle them with stricter rules.
-CASE_SENSITIVE = {
-    "r": r"(?<![\w.&])R(?![\w.&+#])",     # the language R, but not "R&D"
-    "go": r"(?<![\w.&])Go(?![\w.&+#])",   # the language Go, but not "go the extra mile"
-}
-EXTRA_AFTER = {
-    "excel": r"(?!\s+(?:in|at|as|under)\b)",  # skip "excel in", "excel at"
-}
 
 # ---------------------------------------------------------------- file parsing
 def extract_text(uploaded) -> str:
@@ -160,7 +159,7 @@ def find_skills(text: str) -> set:
     found = set()
     for skill in ALL_SKILLS:
         if skill in CASE_SENSITIVE:
-            # Search the ORIGINAL text, because capitalization matters here
+            # Search the ORIGINAL text, because capitalisation matters here
             if re.search(CASE_SENSITIVE[skill], text):
                 found.add(skill)
         else:
@@ -230,11 +229,30 @@ def radar_chart(coverage: dict):
 
 
 # ---------------------------------------------------------------- UI
+def sidebar_settings():
+    """Returns (use_semantic, threshold)."""
+    st.sidebar.header("Settings")
+    if not SEMANTIC_OK:
+        st.sidebar.info("Semantic matching is off.\n\nTo enable it run:\n\n"
+                        "`pip install sentence-transformers`")
+        return False, 0.45
+    use = st.sidebar.checkbox(
+        "Semantic matching", value=True,
+        help="Finds skills described in different words, e.g. 'neural networks' "
+             "for 'deep learning'.")
+    threshold = st.sidebar.slider(
+        "Similarity threshold", 0.30, 0.80, float(semantic.DEFAULT_THRESHOLD), 0.01,
+        help="Higher = stricter (fewer 'possibly covered' skills). "
+             "Lower = more lenient (more false positives).")
+    return use, threshold
+
+
 def main():
     st.set_page_config(page_title="Resume Matcher", page_icon="📄", layout="wide")
     st.title("📄 Resume ↔ Job Match Analyzer")
-    st.caption("TF-IDF + cosine similarity + skill extraction. "
+    st.caption("TF-IDF + cosine similarity + skill extraction + semantic matching. "
                "Upload a resume, paste a job description.")
+    use_sem, threshold = sidebar_settings()
 
     left, right = st.columns(2)
     with left:
@@ -244,9 +262,6 @@ def main():
         if up:
             try:
                 resume_text = extract_text(up)
-                if up and not resume_text.strip():
-                    st.error("No text could be read from this file. It may be a scanned image. "
-                 "Upload a text-based PDF, or paste the text below.")
                 if not resume_text.strip():
                     st.error("No text could be read from this file. It may be a scanned "
                              "image. Upload a text-based PDF, or paste the text below.")
@@ -271,21 +286,41 @@ def main():
         return
 
     res = analyse(resume_text, jd_text)
+    base_score = res["score"]
+
+    sem = None
+    if use_sem:
+        try:
+            with st.spinner("Running semantic matching "
+                            "(the first run downloads a ~90 MB model)…"):
+                sem = semantic.add_semantic(res, resume_text, jd_text, threshold=threshold)
+        except Exception as err:
+            st.warning(f"Semantic matching could not run ({err}). "
+                       "Showing keyword results only.")
+
+    score = sem["adjusted_score"] if sem else base_score
+    rescued = sem["rescued"] if sem else {}
+    still_missing = [s for s in res["missing"] if s not in rescued]
     st.divider()
 
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Overall match", f"{res['score']}%")
-    c2.metric("Skill coverage",
-              f"{res['coverage'] * 100:.0f}%" if res["coverage"] is not None else "n/a")
-    c3.metric("Text similarity (cosine)", f"{res['similarity']:.2f}")
-    st.progress(res["score"] / 100)
+    cols = st.columns(4 if sem else 3)
+    delta = f"{score - base_score:+d} from semantic" if sem and score != base_score else None
+    cols[0].metric("Overall match", f"{score}%", delta=delta)
+    cols[1].metric("Skill coverage",
+                   f"{res['coverage'] * 100:.0f}%" if res["coverage"] is not None else "n/a")
+    cols[2].metric("Text similarity (cosine)", f"{res['similarity']:.2f}")
+    if sem:
+        cols[3].metric("Semantic match", f"{sem['semantic_score']:.2f}",
+                       help="Average best-match similarity between each job-description "
+                            "line and your resume lines (0 to 1).")
+    st.progress(score / 100)
 
     if res["coverage"] is None:
         st.info("No known skills were found in the job description, so this score "
                 "uses text similarity only. Add skills for this role to SKILLS in app.py.")
-    elif res["score"] >= 75:
+    elif score >= 75:
         st.success("Strong match. Tailor a few bullets and apply.")
-    elif res["score"] >= 50:
+    elif score >= 50:
         st.info("Decent match. Closing the skill gaps below would help noticeably.")
     else:
         st.error("Weak match. Consider whether the role fits, or rework your resume.")
@@ -299,15 +334,24 @@ def main():
             st.write("None detected.")
     with b:
         st.subheader("❌ Missing skills")
-        for s in res["missing"]:
+        for s in still_missing:
             st.markdown(f"- **{s}** · _{SKILL_TO_GROUP[s]}_")
-        if not res["missing"]:
+        if not still_missing:
             st.write("Nothing missing. Nice.")
+
+    if rescued:
+        st.subheader("🟡 Possibly covered (similar wording found)")
+        st.caption("These are guesses based on meaning, not exact words, and count as "
+                   "half a skill in the score. Check the evidence yourself.")
+        for skill, info in rescued.items():
+            st.markdown(f"- **{skill}** ← \"{info['evidence']}\" "
+                        f"(similarity {info['similarity']:.2f})")
 
     cov = category_coverage(set(res["matched"]), set(res["missing"]))
     if len(cov) >= 3:
         st.subheader("📊 Coverage by skill category")
         st.plotly_chart(radar_chart(cov), use_container_width=True)
+        st.caption("Based on exact skill matches only.")
     elif cov:
         st.subheader("📊 Coverage by skill category (%)")
         st.bar_chart(pd.Series(cov))

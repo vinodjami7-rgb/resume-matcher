@@ -66,3 +66,6 @@ PAIRS = [
 #   JDS["my_jd_1"] = "...paste text..."
 #   RESUMES["my_resume"] = "...paste text..."
 #   PAIRS.append(("my_jd_1", "my_resume", "medium"))
+JDS["swe_google"] = """paste the job text here"""
+RESUMES["my_resume"] = """paste your resume text here"""
+PAIRS.append(("swe_google", "my_resume", "medium"))
