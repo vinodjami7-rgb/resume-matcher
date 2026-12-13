@@ -65,3 +65,5 @@ The scores separate the three groups in the correct order.
 **Known limitations:** English only; two-column PDFs interleave text; scanned
 PDFs need OCR (not supported); related technologies (e.g. Docker/Kubernetes)
 can look similar to the embedding model.
+# Resume ↔ Job Match Analyzer
+**Live demo:** https://yourname-resume-matcher.streamlit.app
