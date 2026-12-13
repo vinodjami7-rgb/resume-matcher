@@ -11,6 +11,9 @@ from nltk.stem import PorterStemmer
 from sklearn.feature_extraction.text import TfidfVectorizer, ENGLISH_STOP_WORDS
 from sklearn.metrics.pairwise import cosine_similarity
 
+import report
+from scoring import blend
+
 # Semantic matching is optional: the app still works without sentence-transformers.
 try:
     import semantic
@@ -194,10 +197,9 @@ def analyse(resume: str, jd: str):
     matched, missing = j_sk & r_sk, j_sk - r_sk
     coverage = len(matched) / len(j_sk) if j_sk else None
 
-    # Blend: skill coverage is the more interpretable signal, TF-IDF adds context.
-    # TF-IDF cosine on long documents is usually low, so rescale it for display.
-    sim_scaled = min(sim / 0.5, 1.0)
-    score = 0.6 * coverage + 0.4 * sim_scaled if coverage is not None else sim_scaled
+    # Skill coverage is the more interpretable signal, TF-IDF adds context.
+    # The weights live in scoring.py so they can be tuned in one place.
+    score = blend(coverage, sim)
     return {
         "score": round(score * 100), "similarity": sim, "coverage": coverage,
         "matched": sorted(matched), "missing": sorted(missing),
@@ -364,6 +366,20 @@ def main():
     if res["extra"]:
         with st.expander("Skills on your resume the JD didn't ask for"):
             st.write(", ".join(res["extra"]))
+
+    st.divider()
+    st.subheader("⬇️ Download")
+    md = report.build_markdown_report(
+        res, score, SKILL_TO_GROUP, rescued=rescued,
+        semantic_score=sem["semantic_score"] if sem else None)
+    csv_text = report.build_skills_csv(res, SKILL_TO_GROUP, rescued)
+    d1, d2 = st.columns(2)
+    # on_click="ignore" stops Streamlit re-running the page (which would clear the
+    # results) when a download button is pressed. Needs Streamlit 1.43 or newer.
+    d1.download_button("Report (.md)", md, file_name="resume_match_report.md",
+                       mime="text/markdown", on_click="ignore", use_container_width=True)
+    d2.download_button("Skills table (.csv)", csv_text, file_name="skills.csv",
+                       mime="text/csv", on_click="ignore", use_container_width=True)
 
 
 if __name__ == "__main__":

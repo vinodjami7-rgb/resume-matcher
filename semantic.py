@@ -12,9 +12,11 @@ import re
 
 import numpy as np
 
+from scoring import blend
+
 MODEL_NAME = "all-MiniLM-L6-v2"          # small (~90 MB), fast, good for short text
 TEMPLATE = "experience with {skill}"     # turns a skill name into a short phrase
-DEFAULT_THRESHOLD = 0.25                 # starting guess: tune it with tune_semantic.py
+DEFAULT_THRESHOLD = 0.45                 # starting guess: tune it with tune_semantic.py
 
 _model = None
 
@@ -104,6 +106,5 @@ def add_semantic(res: dict, resume: str, jd: str, threshold=DEFAULT_THRESHOLD,
         out["adjusted_score"] = res["score"]
     else:
         coverage = (len(res["matched"]) + 0.5 * len(out["rescued"])) / needed
-        sim_scaled = min(res["similarity"] / 0.5, 1.0)
-        out["adjusted_score"] = round((0.6 * coverage + 0.4 * sim_scaled) * 100)
+        out["adjusted_score"] = round(blend(coverage, res["similarity"]) * 100)
     return out
