@@ -2,6 +2,7 @@
 Run with:  streamlit run app.py
 """
 import re
+import unicodedata
 from io import BytesIO
 
 import pandas as pd
@@ -24,6 +25,8 @@ except Exception:
 # ---------------------------------------------------------------- settings
 MAX_MB = 5          # largest file we accept
 MIN_WORDS = 30      # shortest text we accept
+MAX_WORDS = 5000    # longer text is cut (keeps the app fast)
+MAX_CHARS = 60000   # also cut by characters, in case there are no spaces
 
 # ---------------------------------------------------------------- skills
 # Each skill must appear in ONE category only.
@@ -137,9 +140,11 @@ STOP = get_stopwords()
 
 def clean(text: str) -> str:
     """Lowercase, strip URLs/emails, normalise whitespace."""
-    text = text.lower()
-    text = re.sub(r"https?://\S+|\S+@\S+", " ", text)
-    return re.sub(r"\s+", " ", text)
+    # Done word by word on purpose: a regex like \S+@\S+ becomes very slow
+    # (quadratic) on long text with no spaces.
+    words = [w for w in text.lower().split()
+             if "@" not in w and "://" not in w and not w.startswith("www.")]
+    return " ".join(words)
 
 
 def tokenize(text: str):
@@ -172,11 +177,58 @@ def find_skills(text: str) -> set:
     return found
 
 
+# ---------------------------------------------------------------- input preparation
+def normalize_text(text: str) -> str:
+    """Repair common problems in text copied out of PDFs and Word files."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = unicodedata.normalize("NFKC", text)           # ligatures: "\ufb01" -> "fi"
+    text = text.replace("\u00ad", "")                    # invisible soft hyphens
+    text = re.sub(r"(?<=[a-z])-[ \t]*\n[ \t]*(?=[a-z])", "", text)  # "deploy-\nment"
+    text = re.sub(r"[ \t\u00a0]+", " ", text)            # runs of spaces
+    text = re.sub(r"\n{3,}", "\n\n", text)                # many blank lines
+    return text.strip()
+
+
+def truncate_words(text: str, limit: int = MAX_WORDS):
+    """Keep the first `limit` words (line breaks preserved). Returns (text, was_cut)."""
+    count = 0
+    for match in re.finditer(r"\S+", text):
+        count += 1
+        if count > limit:
+            return text[:match.start()].rstrip(), True
+    return text, False
+
+
+def prepare_text(text: str):
+    """normalize, then cap the length. Returns (clean_text, was_cut)."""
+    text = normalize_text(text)
+    cut = False
+    if len(text) > MAX_CHARS:
+        text, cut = text[:MAX_CHARS], True
+    text, cut_words = truncate_words(text)
+    return text, cut or cut_words
+
+
+def check_inputs(resume_text: str, jd_text: str):
+    """Return a message describing the first problem, or None if the inputs are fine."""
+    for name, text in [("resume", resume_text), ("job description", jd_text)]:
+        n = len(text.split())
+        if n < MIN_WORDS:
+            return f"The {name} is too short ({n} words). Please provide at least {MIN_WORDS}."
+        if not tokenize(text):
+            return (f"No readable words were found in the {name}. "
+                    "This app currently supports English text only.")
+    return None
+
+
 # ---------------------------------------------------------------- scoring
 def tfidf_similarity(resume: str, jd: str) -> float:
     vec = TfidfVectorizer(tokenizer=tokenize, lowercase=False, ngram_range=(1, 2),
                           sublinear_tf=True, token_pattern=None)
-    matrix = vec.fit_transform([resume, jd])
+    try:
+        matrix = vec.fit_transform([resume, jd])
+    except ValueError:        # "empty vocabulary": neither text has usable words
+        return 0.0
     return float(cosine_similarity(matrix[0], matrix[1])[0, 0])
 
 
@@ -184,7 +236,10 @@ def top_jd_keywords(jd: str, resume: str, n: int = 15):
     """JD terms with high TF-IDF weight that never appear in the resume."""
     vec = TfidfVectorizer(tokenizer=tokenize, lowercase=False, ngram_range=(1, 2),
                           sublinear_tf=True, token_pattern=None)
-    matrix = vec.fit_transform([jd, resume])
+    try:
+        matrix = vec.fit_transform([jd, resume])
+    except ValueError:
+        return []
     terms = vec.get_feature_names_out()
     jd_weights, resume_weights = matrix[0].toarray()[0], matrix[1].toarray()[0]
     ranked = sorted(range(len(terms)), key=lambda i: -jd_weights[i])
@@ -274,18 +329,27 @@ def main():
         st.subheader("Job description")
         jd_text = st.text_area("Paste the job description", height=370)
 
-    if not st.button("Analyze match", type="primary", use_container_width=True):
-        return
+    if st.button("Analyze match", type="primary", use_container_width=True):
+        resume_clean, cut_r = prepare_text(resume_text)
+        jd_clean, cut_j = prepare_text(jd_text)
+        problem = check_inputs(resume_clean, jd_clean)
+        if problem:
+            st.session_state.pop("snapshot", None)
+            st.warning(problem)
+            return
+        st.session_state["snapshot"] = (resume_clean, jd_clean, cut_r or cut_j)
 
-    n_resume, n_jd = len(resume_text.split()), len(jd_text.split())
-    if n_resume < MIN_WORDS:
-        st.warning(f"The resume is too short ({n_resume} words). "
-                   f"Please provide at least {MIN_WORDS}.")
+    # Streamlit re-runs this whole function whenever you touch any widget (even the
+    # slider). st.button is only True on the click itself, so we remember the submitted
+    # text in session_state; otherwise the results would vanish when you move the slider.
+    snapshot = st.session_state.get("snapshot")
+    if snapshot is None:
         return
-    if n_jd < MIN_WORDS:
-        st.warning(f"The job description is too short ({n_jd} words). "
-                   f"Please provide at least {MIN_WORDS}.")
-        return
+    resume_text, jd_text, was_cut = snapshot
+    if was_cut:
+        st.warning(f"Very long text was shortened to the first {MAX_WORDS} words.")
+    st.caption("Results are for the text you last submitted. "
+               "Edit the text and click Analyze again to update them.")
 
     res = analyse(resume_text, jd_text)
     base_score = res["score"]

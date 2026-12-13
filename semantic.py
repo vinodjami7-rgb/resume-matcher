@@ -35,11 +35,28 @@ def get_model():
     return _model
 
 
+_cache = {}                 # text -> vector, so the same text is never embedded twice
+MAX_CACHE = 5000
+MAX_CHUNKS = 300            # at most this many lines per document are embedded
+EMBED_DIM = 384             # size of the vectors made by all-MiniLM-L6-v2
+
+
 def encode(texts):
-    """List of strings -> 2D array of unit-length vectors."""
-    vecs = get_model().encode(list(texts), normalize_embeddings=True,
-                              show_progress_bar=False)
-    return np.asarray(vecs)
+    """List of strings -> 2D array of unit-length vectors.
+
+    Results are cached. Moving the threshold slider re-runs the analysis, and with the
+    cache the model only has to embed text it has not seen before."""
+    texts = list(texts)
+    if not texts:
+        return np.zeros((0, EMBED_DIM))
+    if len(_cache) > MAX_CACHE:
+        _cache.clear()
+    todo = [t for t in dict.fromkeys(texts) if t not in _cache]
+    if todo:
+        vecs = get_model().encode(todo, normalize_embeddings=True, show_progress_bar=False)
+        for text, vec in zip(todo, vecs):
+            _cache[text] = np.asarray(vec)
+    return np.array([_cache[t] for t in texts])
 
 
 # ---------------------------------------------------------------- chunking
@@ -95,7 +112,8 @@ def add_semantic(res: dict, resume: str, jd: str, threshold=DEFAULT_THRESHOLD,
     adjusted_score uses the same formula as the base score, except each semantically
     matched skill counts as HALF a skill (it is a guess, not proof)."""
     enc = encode_fn or encode
-    resume_chunks, jd_chunks = split_chunks(resume), split_chunks(jd)
+    resume_chunks = split_chunks(resume)[:MAX_CHUNKS]
+    jd_chunks = split_chunks(jd)[:MAX_CHUNKS]
 
     out = dict(res)
     out["semantic_score"] = semantic_score(resume_chunks, jd_chunks, enc)
