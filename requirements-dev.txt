@@ -1,0 +1,6 @@
+-r requirements.txt
+pytest
+
+# Optional: heavier alternative to fastembed (installs PyTorch).
+# The app uses it automatically if it is installed.
+# sentence-transformers

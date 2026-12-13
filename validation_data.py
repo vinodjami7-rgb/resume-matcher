@@ -66,6 +66,16 @@ PAIRS = [
 #   JDS["my_jd_1"] = "...paste text..."
 #   RESUMES["my_resume"] = "...paste text..."
 #   PAIRS.append(("my_jd_1", "my_resume", "medium"))
-JDS["swe_google"] = """paste the job text here"""
-RESUMES["my_resume"] = """paste your resume text here"""
-PAIRS.append(("swe_google", "my_resume", "medium"))
+
+
+# Your REAL resumes and job postings belong in a file called validation_private.py.
+# That file is listed in .gitignore, so it is never uploaded to GitHub, and the public
+# repository only contains the made-up pairs above. validation_private.py must define
+# JDS (dict), RESUMES (dict) and PAIRS (list), exactly like this file does.
+try:
+    import validation_private
+    JDS.update(validation_private.JDS)
+    RESUMES.update(validation_private.RESUMES)
+    PAIRS.extend(validation_private.PAIRS)
+except ImportError:
+    pass

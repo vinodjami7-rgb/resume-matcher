@@ -5,5 +5,4 @@ pypdf
 python-docx
 plotly
 pandas
-pytest
-sentence-transformers
+fastembed

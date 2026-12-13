@@ -22,16 +22,48 @@ _model = None
 
 
 # ---------------------------------------------------------------- model access
+# Two libraries can run the same model. sentence-transformers needs PyTorch (heavy);
+# fastembed runs it with ONNX (light), which suits free hosting. We use whichever is
+# installed, preferring sentence-transformers.
+def backend_name():
+    """'sentence-transformers', 'fastembed', or None if neither is installed."""
+    for name, module in [("sentence-transformers", "sentence_transformers"),
+                         ("fastembed", "fastembed")]:
+        if importlib.util.find_spec(module) is not None:   # checks without importing
+            return name
+    return None
+
+
 def is_available() -> bool:
-    """True if sentence-transformers is installed (checked without importing torch)."""
-    return importlib.util.find_spec("sentence_transformers") is not None
+    return backend_name() is not None
+
+
+class _FastEmbedModel:
+    """Gives fastembed the same .encode() interface as sentence-transformers."""
+
+    def __init__(self):
+        from fastembed import TextEmbedding
+        self._model = TextEmbedding(model_name=f"sentence-transformers/{MODEL_NAME}")
+
+    def encode(self, texts, **kwargs):
+        vecs = np.array(list(self._model.embed(list(texts))), dtype=float)
+        norms = np.linalg.norm(vecs, axis=1, keepdims=True)
+        norms[norms == 0] = 1.0
+        return vecs / norms                       # unit length, like normalize_embeddings=True
 
 
 def get_model():
     global _model
     if _model is None:
-        from sentence_transformers import SentenceTransformer
-        _model = SentenceTransformer(MODEL_NAME)
+        backend = backend_name()
+        if backend == "sentence-transformers":
+            from sentence_transformers import SentenceTransformer
+            _model = SentenceTransformer(MODEL_NAME)
+        elif backend == "fastembed":
+            _model = _FastEmbedModel()
+        else:
+            raise RuntimeError("No embedding library installed. "
+                               "Run: pip install fastembed")
     return _model
 
 

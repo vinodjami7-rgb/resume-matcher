@@ -13,6 +13,7 @@ from sklearn.feature_extraction.text import TfidfVectorizer, ENGLISH_STOP_WORDS
 from sklearn.metrics.pairwise import cosine_similarity
 
 import report
+from samples import SAMPLE_JD, SAMPLE_RESUME
 from scoring import blend
 
 # Semantic matching is optional: the app still works without sentence-transformers.
@@ -293,6 +294,7 @@ def sidebar_settings():
         st.sidebar.info("Semantic matching is off.\n\nTo enable it run:\n\n"
                         "`pip install sentence-transformers`")
         return False, 0.45
+    st.sidebar.caption(f"Embedding library: {semantic.backend_name()}")
     use = st.sidebar.checkbox(
         "Semantic matching", value=True,
         help="Finds skills described in different words, e.g. 'neural networks' "
@@ -310,12 +312,17 @@ def main():
     st.caption("TF-IDF + cosine similarity + skill extraction + semantic matching. "
                "Upload a resume, paste a job description.")
     use_sem, threshold = sidebar_settings()
+    st.sidebar.divider()
+    st.sidebar.caption("🔒 Files are processed in memory and are not saved by this app. "
+                       "This is a public demo, so please avoid uploading sensitive "
+                       "personal information.")
+    use_sample = st.checkbox("Try it with a sample resume and job description")
 
     left, right = st.columns(2)
     with left:
         st.subheader("Resume")
         up = st.file_uploader("Upload PDF, DOCX or TXT", type=["pdf", "docx", "txt"])
-        resume_text = ""
+        resume_text = SAMPLE_RESUME if use_sample and not up else ""
         if up:
             try:
                 resume_text = extract_text(up)
@@ -327,7 +334,8 @@ def main():
         resume_text = st.text_area("…or paste resume text", value=resume_text, height=280)
     with right:
         st.subheader("Job description")
-        jd_text = st.text_area("Paste the job description", height=370)
+        jd_text = st.text_area("Paste the job description",
+                               value=SAMPLE_JD if use_sample else "", height=370)
 
     if st.button("Analyze match", type="primary", use_container_width=True):
         resume_clean, cut_r = prepare_text(resume_text)
