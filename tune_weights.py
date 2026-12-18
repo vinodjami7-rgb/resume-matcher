@@ -41,11 +41,12 @@ def evaluate(rows, w_coverage, sim_full):
     by_job = defaultdict(list)
     for jd, label, score in scored:
         by_job[jd].append((RANK[label], score))
-    violations = 0
+    violations = 0                       # count pairs where a better label does NOT score higher
     for items in by_job.values():
-        items.sort(reverse=True)                       # best label first
-        scores = [s for _, s in items]
-        violations += sum(a <= b for a, b in zip(scores, scores[1:]))
+        for rank_hi, score_hi in items:
+            for rank_lo, score_lo in items:
+                if rank_hi > rank_lo and score_hi <= score_lo:
+                    violations += 1
 
     # 2) gaps between label averages
     groups = defaultdict(list)
@@ -93,3 +94,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+    
